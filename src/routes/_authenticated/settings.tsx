@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -111,6 +111,7 @@ function SettingsPage() {
           <p className="text-xs text-muted-foreground mb-3">
             Promote to manager (can edit) or admin (full access). Viewers are read-only.
           </p>
+          <InviteUserRow />
           {usersQ.isLoading ? (
             <div className="space-y-2">
               {[...Array(4)].map((_, i) => (
@@ -159,6 +160,81 @@ function SettingsPage() {
         </dl>
       </Card>
     </div>
+  );
+}
+
+const INVITE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function InviteUserRow() {
+  const queryClient = useQueryClient();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<AppRole>("viewer");
+
+  const invite = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await supabase.functions.invoke("invite-user", {
+        body: { email: email.trim().toLowerCase(), role },
+      });
+      if (error) {
+        // FunctionsHttpError carries the JSON body with the sanitized message
+        const ctx = (error as { context?: Response }).context;
+        if (ctx) {
+          const payload = (await ctx.json().catch(() => null)) as { error?: string } | null;
+          if (payload?.error) throw new Error(payload.error);
+        }
+        throw new Error(error.message);
+      }
+      return data as { ok: boolean; warning?: string };
+    },
+    onSuccess: (data) => {
+      if (data?.warning) {
+        toast.warning(data.warning);
+      } else {
+        toast.success(`Invitation sent to ${email.trim()}`);
+      }
+      setEmail("");
+      setRole("viewer");
+      queryClient.invalidateQueries({ queryKey: ["all-users"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!INVITE_EMAIL_RE.test(email.trim())) {
+      toast.error("Enter a valid email address.");
+      return;
+    }
+    invite.mutate();
+  };
+
+  return (
+    <form onSubmit={onSubmit} className="mb-4 flex flex-wrap items-end gap-2 border-b pb-4">
+      <div className="flex-1 min-w-48">
+        <Label htmlFor="invite-email">Invite by email</Label>
+        <Input
+          id="invite-email"
+          type="email"
+          placeholder="coworker@bluefin.com"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          autoComplete="off"
+        />
+      </div>
+      <Select value={role} onValueChange={(v) => setRole(v as AppRole)}>
+        <SelectTrigger className="w-32" aria-label="Role for invited user">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="viewer">Viewer</SelectItem>
+          <SelectItem value="manager">Manager</SelectItem>
+          <SelectItem value="admin">Admin</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button type="submit" disabled={invite.isPending || !email.trim()}>
+        {invite.isPending ? "Inviting…" : "Invite"}
+      </Button>
+    </form>
   );
 }
 
