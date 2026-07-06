@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Waves } from "lucide-react";
+import { AlertTriangle, Waves } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,6 +16,38 @@ export const Route = createFileRoute("/auth/")({
 
 type AuthMode = "signin" | "signup" | "forgot";
 
+const BACKEND_DOWN_MESSAGE =
+  "Can't reach the scheduling backend (Supabase). The project may be paused — an admin can restore it from the Supabase dashboard.";
+
+function isNetworkAuthError(error: { message?: string }) {
+  return /failed to fetch|fetch failed|network|load failed/i.test(error.message ?? "");
+}
+
+/** True = backend unreachable, false = reachable, null = still checking / unknown. */
+function useBackendHealth(): boolean | null {
+  const [down, setDown] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const url = import.meta.env.VITE_SUPABASE_URL;
+    if (!url) {
+      setDown(true);
+      return;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    fetch(`${url}/auth/v1/health`, { signal: controller.signal })
+      .then((res) => setDown(!res.ok))
+      .catch(() => setDown(true))
+      .finally(() => clearTimeout(timeout));
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+    };
+  }, []);
+
+  return down;
+}
+
 function AuthPage() {
   const navigate = useNavigate();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -23,6 +56,7 @@ function AuthPage() {
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [busy, setBusy] = useState(false);
+  const backendDown = useBackendHealth();
 
   const goSignIn = () => {
     setAuthMode("signin");
@@ -35,7 +69,7 @@ function AuthPage() {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     setBusy(false);
     if (error) {
-      toast.error(error.message);
+      toast.error(isNetworkAuthError(error) ? BACKEND_DOWN_MESSAGE : error.message);
       return;
     }
     toast.success("Welcome back");
@@ -55,7 +89,7 @@ function AuthPage() {
     });
     setBusy(false);
     if (error) {
-      toast.error(error.message);
+      toast.error(isNetworkAuthError(error) ? BACKEND_DOWN_MESSAGE : error.message);
       return;
     }
     toast.success("Account created — check your email to confirm.");
@@ -76,7 +110,11 @@ function AuthPage() {
     if (error) {
       const msg = error.message ?? "";
       if (/rate limit|too many|429/i.test(msg)) {
-        toast.error("Too many reset emails. Wait several minutes or use a different path (check spam).");
+        toast.error(
+          "Too many reset emails. Wait several minutes or use a different path (check spam).",
+        );
+      } else if (isNetworkAuthError(error)) {
+        toast.error(BACKEND_DOWN_MESSAGE);
       } else {
         toast.error(msg);
       }
@@ -98,6 +136,16 @@ function AuthPage() {
             <p className="text-xs text-muted-foreground">Scheduling workspace</p>
           </div>
         </div>
+        {backendDown === true && (
+          <Alert variant="destructive" className="mb-4">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>Scheduling backend unreachable</AlertTitle>
+            <AlertDescription>
+              Sign in, sign up, and password reset will fail until it is back. The Supabase project
+              is likely paused — restore it from the Supabase dashboard, then reload this page.
+            </AlertDescription>
+          </Alert>
+        )}
         <Card className="p-6">
           {authMode === "forgot" ? (
             <div className="space-y-4">
